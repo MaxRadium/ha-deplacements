@@ -29,6 +29,17 @@ SPIKE_MAX_WINDOW_S = 900.0
 # Marge ajoutée au rayon des zones Home Assistant pour nommer un arrêt.
 ZONE_MARGIN_M = 30.0
 
+# Trou dans les positions (téléphone éteint, tunnel, avion…) : la ligne droite
+# entre les deux points n'est pas un trajet connu. Elle est dessinée en
+# pointillés et ignorée par la carte de chaleur.
+GAP_MIN_DURATION_S = 900.0
+GAP_MIN_DISTANCE_M = 1000.0
+GAP_FAST_DISTANCE_M = 5000.0
+GAP_FAST_SPEED_MS = 70.0
+
+# La carte de chaleur est limitée en nombre de cellules (taille des échanges).
+HEAT_MAX_CELLS = 60000
+
 
 class Point(NamedTuple):
     """Une position horodatée (ts = timestamp Unix en secondes)."""
@@ -138,6 +149,83 @@ def simplify(
             stack.append((start, idx))
             stack.append((idx, end))
     return [[c[0], c[1]] for c, k in zip(coords, keep, strict=True) if k]
+
+
+def is_gap(a: Point, b: Point) -> bool:
+    """Vrai si rien ne permet de savoir par où on est passé entre a et b."""
+    d = haversine(a.lat, a.lon, b.lat, b.lon)
+    dt = b.ts - a.ts
+    return (dt > GAP_MIN_DURATION_S and d > GAP_MIN_DISTANCE_M) or (
+        d > GAP_FAST_DISTANCE_M and _speed(d, dt) > GAP_FAST_SPEED_MS
+    )
+
+
+def gap_breaks(points: Sequence[Point]) -> list[int]:
+    """Indices des points qui commencent un nouveau tronçon après un trou."""
+    return [i for i in range(1, len(points)) if is_gap(points[i - 1], points[i])]
+
+
+def split_lines(
+    coords: Sequence[Sequence[float]], breaks: Sequence[int]
+) -> list[list[list[float]]]:
+    """Découpe une liste de coordonnées aux indices donnés."""
+    bounds = [0, *breaks, len(coords)]
+    return [
+        [[c[0], c[1]] for c in coords[a:b]]
+        for a, b in zip(bounds, bounds[1:], strict=False)
+        if b > a
+    ]
+
+
+def heat_grid(
+    days_lines: Iterable[Sequence[Sequence[Sequence[float]]]], cell_m: float
+) -> tuple[list[list[float]], float]:
+    """Carte de chaleur : nombre de jours de passage par cellule.
+
+    days_lines : pour chaque jour, ses tronçons (listes de [lat, lon]).
+    Chaque cellule traversée compte au plus une fois par jour : la fréquence
+    ne dépend pas du rythme d'envoi des positions par le téléphone.
+    """
+    days = [list(lines) for lines in days_lines]
+    lat0 = next((line[0][0] for lines in days for line in lines if line), None)
+    if lat0 is None:
+        return [], cell_m
+    while True:
+        dlat = cell_m / 111_320.0
+        dlon = cell_m / (111_320.0 * max(0.2, math.cos(math.radians(round(lat0, 1)))))
+        step = cell_m / 2
+        counts: dict[tuple[int, int], int] = {}
+        # Barycentre des passages dans chaque cellule : la tache suit la route
+        # réelle au lieu d'être posée au centre d'une grille (effet d'escalier).
+        sums: dict[tuple[int, int], list[float]] = {}
+        for lines in days:
+            seen: set[tuple[int, int]] = set()
+            for line in lines:
+                if not line:
+                    continue
+                samples = [(line[0][0], line[0][1])]
+                for a, b in zip(line, line[1:], strict=False):
+                    n = max(1, math.ceil(haversine(a[0], a[1], b[0], b[1]) / step))
+                    for k in range(1, n + 1):
+                        t = k / n
+                        samples.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+                for lat, lon in samples:
+                    cell = (math.floor(lat / dlat), math.floor(lon / dlon))
+                    seen.add(cell)
+                    acc = sums.setdefault(cell, [0.0, 0.0, 0])
+                    acc[0] += lat
+                    acc[1] += lon
+                    acc[2] += 1
+            for cell in seen:
+                counts[cell] = counts.get(cell, 0) + 1
+        if len(counts) <= HEAT_MAX_CELLS:
+            break
+        cell_m *= 1.5
+    cells = [
+        [round(sums[c][0] / sums[c][2], 5), round(sums[c][1] / sums[c][2], 5), w]
+        for c, w in counts.items()
+    ]
+    return cells, cell_m
 
 
 def round_coords(coords: Iterable[Sequence[float]]) -> list[list[float]]:
@@ -291,7 +379,8 @@ def compute_day(
             }
         )
 
-    coords = [(p.lat, p.lon) for p in seq]
+    breaks = gap_breaks(seq)
+    lines = split_lines([(p.lat, p.lon) for p in seq], breaks)
     result: dict[str, Any] = {
         "distance": round(distance, 1),
         "moving": round(moving),
@@ -309,10 +398,12 @@ def compute_day(
         ],
         "timeline": timeline,
         "hours": [round(h, 1) for h in hours],
-        "track": round_coords(simplify(coords, track_tolerance)),
+        # Tronçons séparés par des trous ; ils se suivent dans l'ordre.
+        "track": [round_coords(simplify(line, track_tolerance)) for line in lines],
     }
     if with_points:
         result["path"] = [[round(p.lat, 6), round(p.lon, 6), p.ts] for p in seq]
+        result["breaks"] = breaks
     return result
 
 

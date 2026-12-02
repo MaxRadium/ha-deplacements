@@ -87,6 +87,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Enregistre les commandes websocket, la vue GPX et les services."""
     websocket_api.async_register_command(hass, ws_config)
     websocket_api.async_register_command(hass, ws_view)
+    websocket_api.async_register_command(hass, ws_heat)
     websocket_api.async_register_command(hass, ws_storage)
     websocket_api.async_register_command(hass, ws_purge)
     hass.http.register_view(GpxView())
@@ -268,6 +269,40 @@ async def ws_view(
         connection.send_error(msg["id"], "invalid_format", "Date invalide")
         return
     result = await manager.async_view(entity_id, msg["period"], day)
+    result["entity_id"] = entity_id
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/heat",
+        vol.Required("entity_id"): str,
+        vol.Required("period"): vol.In(PERIODS),
+        vol.Required("date"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_heat(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Carte de chaleur d'une période (jours de passage par cellule)."""
+    if (manager := get_manager(hass)) is None:
+        connection.send_error(
+            msg["id"], "not_loaded", "L'intégration Déplacements n'est pas chargée"
+        )
+        return
+    entity_id = msg["entity_id"]
+    if entity_id not in manager.entities or not can_access(
+        hass, connection.user, entity_id
+    ):
+        connection.send_error(msg["id"], "not_found", "Entité inconnue ou non autorisée")
+        return
+    try:
+        day = date.fromisoformat(msg["date"])
+    except ValueError:
+        connection.send_error(msg["id"], "invalid_format", "Date invalide")
+        return
+    result = await manager.async_heat(entity_id, msg["period"], day)
     result["entity_id"] = entity_id
     connection.send_result(msg["id"], result)
 

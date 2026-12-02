@@ -18,6 +18,7 @@ from .geo import (
     Zone,
     aggregate_places,
     compute_day,
+    heat_grid,
     remove_spikes,
     round_coords,
     simplify,
@@ -27,6 +28,7 @@ from .store import PointStore
 
 ACTIVE_DAY_MIN_DISTANCE = 200.0  # m
 TRACK_TOLERANCE = {"week": 10.0, "month": 20.0, "year": 60.0}
+HEAT_CELL_M = {"day": 15.0, "week": 20.0, "month": 30.0, "year": 40.0}
 
 
 @dataclass(frozen=True)
@@ -116,6 +118,7 @@ def build_day_view(
         "last": data["last"],
     }
     result["path"] = data.get("path", [])
+    result["breaks"] = data.get("breaks", [])
     result["stops"] = [_label(s, ctx.zones) for s in data["stops"]]
     result["timeline"] = [_label(t, ctx.zones) for t in data["timeline"]]
     result["hours"] = data["hours"]
@@ -214,14 +217,9 @@ def build_period_view(
             month["active_days"] += 1
         if best is None or data["distance"] > best["distance"]:
             best = {"date": key, "distance": data["distance"]}
-        if data["distance"] >= 1 and len(data["track"]) >= 2:
-            tracks.append(
-                {
-                    "date": key,
-                    "distance": data["distance"],
-                    "coords": round_coords(simplify(data["track"], tolerance)),
-                }
-            )
+        lines = [round_coords(simplify(line, tolerance)) for line in data["track"]]
+        if data["distance"] >= 1 and any(len(line) >= 2 for line in lines):
+            tracks.append({"date": key, "distance": data["distance"], "lines": lines})
         all_stops.extend(data["stops"])
 
     result: dict[str, Any] = {
@@ -245,6 +243,25 @@ def build_period_view(
             month["distance"] = round(month["distance"], 1)
         result["months"] = months
     return result
+
+
+def build_heat(
+    store: PointStore, entity_id: str, period: str, day: date, ctx: Context
+) -> dict[str, Any]:
+    """Carte de chaleur d'une période (jours de passage par cellule)."""
+    days = period_days(period, day)
+    results = compute_days(store, entity_id, days, ctx)
+    days_lines = [results[k]["track"] for k in sorted(results) if results[k]["track"]]
+    cells, cell_m = heat_grid(days_lines, HEAT_CELL_M.get(period, 20.0))
+    return {
+        "period": period,
+        "first_day": days[0].isoformat(),
+        "last_day": days[-1].isoformat(),
+        "cell_m": cell_m,
+        "days": len(days_lines),
+        "max": max((c[2] for c in cells), default=0),
+        "cells": cells,
+    }
 
 
 def build_view(

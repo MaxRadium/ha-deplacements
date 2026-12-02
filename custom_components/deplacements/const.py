@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "deplacements"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 # Options
 CONF_ENTITIES = "entities"
@@ -33,7 +33,7 @@ STATIC_URL = "/deplacements_static"
 GPX_URL = "/api/deplacements/gpx"
 
 # À incrémenter quand l'algorithme de calcul change : le cache est alors recalculé.
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 SIGNAL_TODAY_UPDATED = f"{DOMAIN}_today_updated"
 

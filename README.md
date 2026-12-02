@@ -4,9 +4,9 @@ Enregistre en continu les positions d'une ou plusieurs personnes (`person.*`) ou
 
 ![Vue jour](docs/jour.png)
 
-| Vue année | Mobile, mode sombre |
+| Carte de chaleur (année) | Mobile, mode sombre |
 |---|---|
-| ![Vue année](docs/annee.png) | ![Mobile](docs/mobile_mois_sombre.png) |
+| ![Carte de chaleur](docs/chaleur.png) | ![Mobile](docs/mobile_mois_sombre.png) |
 
 ## Fonctionnalités
 
@@ -14,6 +14,8 @@ Enregistre en continu les positions d'une ou plusieurs personnes (`person.*`) ou
 - **Import automatique** à l'installation de l'historique encore disponible dans le recorder.
 - **Vue jour** : trace complète, distance, temps en déplacement, distance par heure, chronologie arrêts/trajets (arrêts nommés d'après vos zones HA).
 - **Vues semaine / mois / année** : distance par jour ou par mois, calendrier annuel cliquable, toutes les traces sur la carte, lieux les plus fréquentés (temps passé, nombre de visites), record, jours actifs.
+- **Carte de chaleur** (bouton « Chaleur » sur la carte, vues semaine / mois / année) : les zones et trajets les plus fréquentés, mesurés en **nombre de jours de passage** — indépendant du nombre de positions envoyées par le téléphone. Rouge = presque tous les jours, bleu = occasionnel.
+- **Trous de positions** (téléphone éteint, tunnel, avion) : la trace est interrompue et la portion inconnue dessinée en pointillés ; elle est ignorée par la carte de chaleur.
 - **Fonds de carte** : OpenStreetMap, Plan IGN, photos aériennes IGN (sans clé d'API). Mode sombre suivi automatiquement.
 - **Export GPX** de n'importe quelle période (une trace par jour).
 - **Fenêtre « Données »** : taille de la base, nombre de positions par personne, estimation du volume annuel, et **suppression de l'historique antérieur à une date** (aperçu du nombre de positions, confirmation, puis compactage pour libérer l'espace disque).
@@ -75,6 +77,7 @@ Les services de suppression compactent ensuite la base (`VACUUM`) pour rendre l'
 
 ## Fonctionnement
 
+- **Carte de chaleur** : chaque trace du jour est découpée en cellules (20 m pour une semaine, 30 m pour un mois, 40 m pour une année) ; une cellule compte au plus une fois par jour. La couleur d'un point est le plus grand nombre de jours dans son voisinage (échelle logarithmique), pas une somme : elle reste fidèle à la légende.
 - Chaque changement de position de l'entité suivie est enregistré (horodatage, latitude, longitude, précision, altitude, vitesse, état).
 - **Distance** : somme des segments entre positions, en ignorant les mouvements plus petits que la précision GPS (bruit à l'arrêt) et les sauts aberrants (aller-retour éclair vers un point lointain). Un vrai trajet rapide (train, avion) est conservé.
 - **Temps en déplacement** : segments parcourus à plus de 1,8 km/h. C'est une estimation qui dépend de la fréquence des positions envoyées par le téléphone.
@@ -104,7 +107,7 @@ Le rythme réel dépend du téléphone : la fenêtre **Données** du panneau l'a
 
 ```bash
 pip install pytest-homeassistant-custom-component
-pytest            # 20 tests : calculs, config flow, websocket, capteur, GPX, import, purge, droits
+pytest            # 23 tests : calculs, carte de chaleur, config flow, websocket, capteur, GPX, import, purge, droits
 ```
 
 ## Licences

@@ -228,6 +228,16 @@ async def test_recording_views_sensor_gpx(
         assert msg["result"]["summary"]["distance"] == pytest.approx(COMMUTE, rel=0.02)
         assert msg["result"]["tracks"][0]["date"] == "2026-11-30"
 
+    # Carte de chaleur
+    await ws.send_json_auto_id(
+        {"type": "deplacements/heat", "entity_id": "person.alice", "period": "week", "date": "2026-11-30"}
+    )
+    msg = await ws.receive_json()
+    assert msg["success"], msg
+    heat = msg["result"]
+    assert heat["days"] >= 1 and heat["max"] >= 1
+    assert len(heat["cells"]) > COMMUTE / heat["cell_m"]
+
     # Erreurs
     await ws.send_json_auto_id(
         {"type": "deplacements/view", "entity_id": "person.bob", "period": "day", "date": "2026-11-30"}

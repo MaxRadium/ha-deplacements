@@ -163,6 +163,188 @@ const storage = {
 
 const palette = (i, n) => `hsl(${Math.round((205 + (i * 360) / n) % 360)} 70% 48%)`;
 
+// ------------------------------------------------------------------ carte de chaleur
+const HEAT_GRADIENT = [
+  [0.0, "#313695"],
+  [0.25, "#4575b4"],
+  [0.45, "#74add1"],
+  [0.6, "#abd9e9"],
+  [0.72, "#fee090"],
+  [0.84, "#fdae61"],
+  [0.93, "#f46d43"],
+  [1.0, "#d73027"],
+];
+const HEAT_CSS_GRADIENT = `linear-gradient(to right, ${HEAT_GRADIENT.map(([o, c]) => `${c} ${o * 100}%`).join(", ")})`;
+let heatPalette = null;
+const getHeatPalette = () => {
+  if (!heatPalette) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 256;
+    canvas.height = 1;
+    const ctx = canvas.getContext("2d");
+    const gradient = ctx.createLinearGradient(0, 0, 256, 0);
+    HEAT_GRADIENT.forEach(([offset, color]) => gradient.addColorStop(offset, color));
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, 256, 1);
+    heatPalette = ctx.getImageData(0, 0, 256, 1).data;
+  }
+  return heatPalette;
+};
+
+// Calque canvas : chaque cellule [lat, lon, jours] devient une tache floue ;
+// l'intensité (échelle logarithmique) est ensuite colorée par la palette.
+const HeatLayer = L.Layer.extend({
+  initialize(cells, max, cellMeters) {
+    this._cells = cells;
+    this._max = Math.max(1, max);
+    this._cellMeters = cellMeters;
+  },
+  onAdd(map) {
+    this._map = map;
+    this._canvas = L.DomUtil.create("canvas", "dp-heat leaflet-zoom-hide");
+    map.getPane("overlayPane").appendChild(this._canvas);
+    map.on("moveend zoomend resize", this._reset, this);
+    this._reset();
+    return this;
+  },
+  onRemove(map) {
+    map.off("moveend zoomend resize", this._reset, this);
+    L.DomUtil.remove(this._canvas);
+    this._canvas = null;
+  },
+  getBounds() {
+    return L.latLngBounds(this._cells.map((c) => [c[0], c[1]]));
+  },
+  _reset() {
+    if (!this._canvas) return;
+    const size = this._map.getSize();
+    L.DomUtil.setPosition(this._canvas, this._map.containerPointToLayerPoint([0, 0]));
+    this._canvas.width = size.x;
+    this._canvas.height = size.y;
+    this._canvas.style.width = `${size.x}px`;
+    this._canvas.style.height = `${size.y}px`;
+    if (size.x && size.y) this._draw(size);
+  },
+  _draw(size) {
+    const map = this._map;
+    const ctx = this._canvas.getContext("2d", { willReadFrequently: true });
+    ctx.clearRect(0, 0, size.x, size.y);
+    const lat = map.getCenter().lat;
+    const metersPerPx = (40075016.686 * Math.cos((lat * Math.PI) / 180)) / (256 * 2 ** map.getZoom());
+    const radius = Math.max(8, Math.min(40, (this._cellMeters / metersPerPx) * 2));
+    const diameter = Math.ceil(radius * 2);
+    // Taches pré-calculées par niveau : canal rouge = niveau (disque plein),
+    // canal vert = flou des bords. En mode « lighten », chaque canal garde le
+    // MAXIMUM des taches superposées : la couleur d'un pixel est le plus grand
+    // nombre de jours dans le rayon (pas une somme), la transparence suit le flou.
+    const LEVELS = 32;
+    const stamps = [];
+    for (let k = 0; k < LEVELS; k++) {
+      const stamp = document.createElement("canvas");
+      stamp.width = stamp.height = diameter;
+      const sctx = stamp.getContext("2d");
+      const radial = sctx.createRadialGradient(radius, radius, 0, radius, radius, radius);
+      radial.addColorStop(0, "rgb(0,255,0)");
+      radial.addColorStop(1, "rgb(0,0,0)");
+      sctx.fillStyle = "#000";
+      sctx.fillRect(0, 0, diameter, diameter);
+      sctx.fillStyle = radial;
+      sctx.fillRect(0, 0, diameter, diameter);
+      sctx.globalCompositeOperation = "lighten";
+      sctx.fillStyle = `rgb(${Math.round((k / (LEVELS - 1)) * 255)},0,0)`;
+      sctx.beginPath();
+      sctx.arc(radius, radius, radius, 0, 2 * Math.PI);
+      sctx.fill();
+      stamps.push(stamp);
+    }
+    // Regroupement par cases d'écran : on garde le maximum de jours, pas la somme.
+    const step = Math.max(1.5, radius / 4);
+    const grid = new Map();
+    for (const c of this._cells) {
+      const p = map.latLngToContainerPoint([c[0], c[1]]);
+      if (p.x < -radius || p.y < -radius || p.x > size.x + radius || p.y > size.y + radius) continue;
+      const key = `${Math.floor(p.x / step)},${Math.floor(p.y / step)}`;
+      const current = grid.get(key);
+      if (!current || c[2] > current[2]) grid.set(key, [p.x, p.y, c[2]]);
+    }
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, size.x, size.y);
+    ctx.globalCompositeOperation = "lighten";
+    const logMax = Math.log1p(this._max);
+    for (const [x, y, w] of grid.values()) {
+      const intensity = this._max > 1 ? Math.max(0.12, Math.log1p(w) / logMax) : 1;
+      ctx.drawImage(stamps[Math.round(intensity * (LEVELS - 1))], x - radius, y - radius);
+    }
+    ctx.globalCompositeOperation = "source-over";
+    const image = ctx.getImageData(0, 0, size.x, size.y);
+    const px = image.data;
+    const palette = getHeatPalette();
+    for (let i = 0; i < px.length; i += 4) {
+      const g = px[i + 1];
+      if (g < 3) {
+        px[i + 3] = 0;
+        continue;
+      }
+      const j = px[i] * 4;
+      px[i] = palette[j];
+      px[i + 1] = palette[j + 1];
+      px[i + 2] = palette[j + 2];
+      px[i + 3] = Math.min(230, g);
+    }
+    ctx.putImageData(image, 0, 0);
+  },
+});
+
+// Bouton « Chaleur » sur la carte
+const HeatControl = L.Control.extend({
+  options: { position: "topright" },
+  initialize(onToggle) {
+    this._onToggle = onToggle;
+  },
+  onAdd() {
+    const bar = L.DomUtil.create("div", "leaflet-bar dp-heat-ctrl");
+    const button = L.DomUtil.create("a", "", bar);
+    button.href = "#";
+    button.setAttribute("role", "button");
+    button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON_FIRE}"/></svg><span>Chaleur</span>`;
+    L.DomEvent.disableClickPropagation(bar);
+    L.DomEvent.on(button, "click", (ev) => {
+      L.DomEvent.preventDefault(ev);
+      if (!button.classList.contains("disabled")) this._onToggle();
+    });
+    this._button = button;
+    return bar;
+  },
+  setState(active, enabled) {
+    if (!this._button) return;
+    this._button.classList.toggle("active", active && enabled);
+    this._button.classList.toggle("disabled", !enabled);
+    this._button.setAttribute("aria-pressed", String(active && enabled));
+    this._button.title = !enabled
+      ? "Carte de chaleur : disponible pour les vues semaine, mois et année"
+      : active
+        ? "Revenir aux traces"
+        : "Afficher la carte de chaleur (jours de passage)";
+  },
+});
+
+// Légende de la carte de chaleur
+const HeatLegend = L.Control.extend({
+  options: { position: "bottomright" },
+  onAdd() {
+    this._div = L.DomUtil.create("div", "dp-heat-legend");
+    L.DomEvent.disableClickPropagation(this._div);
+    return this._div;
+  },
+  update(max, days) {
+    const mid = Math.max(1, Math.round(Math.expm1(Math.log1p(max) / 2)));
+    this._div.innerHTML = `<div class="t">Jours de passage</div>
+      <div class="bar" style="background:${HEAT_CSS_GRADIENT}"></div>
+      <div class="scale"><span>1</span>${max > 2 ? `<span>${mid}</span>` : ""}<span>${max}</span></div>
+      <div class="n">sur ${days} jour${days > 1 ? "s" : ""} enregistré${days > 1 ? "s" : ""}</div>`;
+  },
+});
+
 // ------------------------------------------------------------------ styles
 const STYLE = `
 :host {
@@ -246,8 +428,14 @@ button, select, input { font: inherit; color: inherit; }
 :host([narrow]) .nav { order: -1; flex-basis: 100%; }
 :host([narrow]) .tabs { flex: 1; }
 :host([narrow]) .tabs button { flex: 1; padding: 6px 4px; }
-:host([narrow]) .actions { flex-basis: 100%; justify-content: flex-end; }
-:host([narrow]) .picker { flex: 1; }
+:host([narrow]) .actions { flex-basis: 100%; min-width: 0; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+:host([narrow]) .picker { flex: 1 1 0; min-width: 0; width: 0; padding: 5px 8px; }
+:host([narrow]) .btn.today { padding: 6px 10px; }
+.btn.iconable { display: inline-flex; align-items: center; gap: 6px; }
+.btn.iconable svg { display: none; width: 18px; height: 18px; fill: currentColor; }
+:host([narrow]) .btn.iconable { padding: 6px 9px; }
+:host([narrow]) .btn.iconable svg { display: block; }
+:host([narrow]) .btn.iconable .lbl { display: none; }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .card {
@@ -360,6 +548,27 @@ button, select, input { font: inherit; color: inherit; }
 .confirm-box .row { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .result-ok { color: var(--success-color, #43a047); font-weight: 500; }
 
+/* Carte de chaleur */
+.dp-heat { pointer-events: none; opacity: 0.9; }
+.dp-heat-ctrl a {
+  width: auto !important; display: flex !important; align-items: center; gap: 4px;
+  padding: 0 10px; font-weight: 500; font-size: 13px; color: #333; text-decoration: none;
+}
+.dp-heat-ctrl svg { width: 16px; height: 16px; fill: #e65100; }
+.dp-heat-ctrl a.active { background: #e65100; color: #fff; }
+.dp-heat-ctrl a.active svg { fill: #fff; }
+.dp-heat-ctrl a.disabled { opacity: 0.45; cursor: default; }
+.dp-heat-legend {
+  background: var(--dp-card); color: var(--primary-text-color); border-radius: 8px;
+  padding: 6px 10px; box-shadow: 0 1px 5px rgba(0, 0, 0, 0.3); font-size: 11px; min-width: 150px;
+}
+.dp-heat-legend .t { font-weight: 500; margin-bottom: 4px; }
+.dp-heat-legend .bar { height: 8px; border-radius: 4px; }
+.dp-heat-legend .scale { display: flex; justify-content: space-between; margin-top: 2px; }
+.dp-heat-legend .n { color: var(--dp-muted); margin-top: 2px; }
+:host([dark]) .dp-heat-ctrl a:not(.active) { background: var(--dp-card); color: var(--primary-text-color); }
+:host([dark]) .dp-heat-ctrl a.active { background: #e65100; color: #fff; }
+
 /* Carte */
 .leaflet-container { font: inherit; background: var(--secondary-background-color, #e5e3df); }
 :host([dark]) .leaflet-layer.dp-darkable { filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.88) saturate(0.7); }
@@ -376,11 +585,16 @@ button, select, input { font: inherit; color: inherit; }
 }
 `;
 
+const ICON_FIRE =
+  "M17.66 11.2C17.43 10.9 17.15 10.64 16.89 10.38C16.22 9.78 15.46 9.35 14.82 8.72C13.33 7.26 13 4.85 13.95 3C13 3.23 12.17 3.75 11.46 4.32C8.87 6.4 7.85 10.07 9.07 13.22C9.11 13.32 9.15 13.42 9.15 13.55C9.15 13.77 9 13.97 8.8 14.05C8.57 14.15 8.33 14.09 8.14 13.93C8.08 13.88 8.04 13.83 8 13.76C6.87 12.33 6.69 10.28 7.45 8.64C5.78 10 4.87 12.3 5 14.47C5.06 14.97 5.12 15.47 5.29 15.97C5.43 16.57 5.7 17.17 6 17.7C7.08 19.43 8.95 20.67 10.96 20.92C13.1 21.19 15.39 20.8 17.03 19.32C18.86 17.66 19.5 15 18.56 12.72L18.43 12.46C18.22 12 17.66 11.2 17.66 11.2Z";
 const ICONS = {
   menu: "M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z",
   prev: "M15.41,16.58L10.83,12L15.41,7.41L14,6L8,12L14,18L15.41,16.58Z",
   next: "M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z",
   down: "M7,10L12,15L17,10H7Z",
+  database:
+    "M12,3C7.58,3 4,4.79 4,7C4,9.21 7.58,11 12,11C16.42,11 20,9.21 20,7C20,4.79 16.42,3 12,3M4,9V12C4,14.21 7.58,16 12,16C16.42,16 20,14.21 20,12V9C20,11.21 16.42,13 12,13C7.58,13 4,11.21 4,9M4,14V17C4,19.21 7.58,21 12,21C16.42,21 20,19.21 20,17V14C20,16.21 16.42,18 12,18C7.58,18 4,16.21 4,14Z",
+  download: "M5,20H19V18H5M19,9H15V3H9V9H5L12,16L19,9Z",
   close: "M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z",
 };
 const svgIcon = (path) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
@@ -391,6 +605,9 @@ class DeplacementsPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._period = PERIODS.some((p) => p.id === storage.get("period")) ? storage.get("period") : "day";
+    this._heatMode = storage.get("heat") === "1";
+    this._heatData = null;
+    this._heatLayer = null;
     this._date = null;
     this._entity = null;
     this._entities = [];
@@ -480,8 +697,8 @@ class DeplacementsPanel extends HTMLElement {
           <div class="actions">
             <input type="date" class="picker" aria-label="Date">
             <button class="btn today">Aujourd'hui</button>
-            <button class="btn data" title="Volume des données et suppression de l'historique">Données</button>
-            <button class="btn gpx" title="Exporter la période au format GPX">GPX</button>
+            <button class="btn data iconable" title="Volume des données et suppression de l'historique" aria-label="Données">${svgIcon(ICONS.database)}<span class="lbl">Données</span></button>
+            <button class="btn gpx iconable" title="Exporter la période au format GPX" aria-label="Exporter en GPX">${svgIcon(ICONS.download)}<span class="lbl">GPX</span></button>
           </div>
         </div>
         <div class="cards"></div>
@@ -568,6 +785,8 @@ class DeplacementsPanel extends HTMLElement {
     initial.addTo(this._map);
     L.control.layers(layers, null, { position: "topright" }).addTo(this._map);
     L.control.scale({ imperial: false }).addTo(this._map);
+    this._heatControl = new HeatControl(() => this._toggleHeat()).addTo(this._map);
+    this._heatLegend = new HeatLegend();
     this._map.on("baselayerchange", (ev) => storage.set("basemap", ev.layer._dpId));
     this._layer = L.layerGroup().addTo(this._map);
     this._map.on("popupopen", (ev) => {
@@ -631,15 +850,16 @@ class DeplacementsPanel extends HTMLElement {
     if (!this._entity) return;
     const id = ++this._request;
     this._setOverlay("Chargement…");
+    const request = { entity_id: this._entity, period: this._period, date: this._date };
+    const wantHeat = this._heatMode && this._period !== "day";
     try {
-      const data = await this._hass.callWS({
-        type: "deplacements/view",
-        entity_id: this._entity,
-        period: this._period,
-        date: this._date,
-      });
+      const [data, heat] = await Promise.all([
+        this._hass.callWS({ type: "deplacements/view", ...request }),
+        wantHeat ? this._hass.callWS({ type: "deplacements/heat", ...request }) : null,
+      ]);
       if (id !== this._request) return;
       this._data = data;
+      this._heatData = heat;
       this._render();
     } catch (err) {
       if (id === this._request) this._showError(err);
@@ -719,13 +939,31 @@ class DeplacementsPanel extends HTMLElement {
     return premier(new Intl.DateTimeFormat("fr-FR", { timeZone: "UTC", ...opts }).format(parseIso(iso)));
   }
 
+  _toggleHeat() {
+    this._heatMode = !this._heatMode;
+    storage.set("heat", this._heatMode ? "1" : "0");
+    this._load();
+  }
+
   _render() {
     const data = this._data;
     this._layer.clearLayers();
+    this._heatLegend.remove();
+    this._heatControl.setState(this._heatMode, data.period !== "day");
     this._stopMarkers = [];
     this._placeMarkers = [];
     if (data.period === "day") this._renderDay(data);
     else this._renderPeriod(data);
+  }
+
+  // Pointillés entre deux tronçons séparés par un trou de positions
+  _gapLinks(lines, style) {
+    for (let i = 1; i < lines.length; i++) {
+      const prev = lines[i - 1];
+      L.polyline([prev[prev.length - 1], lines[i][0]], { ...style, dashArray: "4 8", interactive: false }).addTo(
+        this._layer,
+      );
+    }
   }
 
   _cards(cards) {
@@ -763,9 +1001,13 @@ class DeplacementsPanel extends HTMLElement {
 
     const bounds = L.latLngBounds([]);
     const path = (data.path || []).map((p) => [p[0], p[1]]);
-    if (path.length > 1) {
-      L.polyline(path, { color: "#ffffff", weight: 7, opacity: 0.7 }).addTo(this._layer);
-      L.polyline(path, { color: this._accent, weight: 4, opacity: 0.95 }).addTo(this._layer);
+    const cuts = [0, ...(data.breaks || []), path.length];
+    const lines = cuts.slice(1).map((end, i) => path.slice(cuts[i], end)).filter((l) => l.length);
+    this._gapLinks(lines, { color: this._accent, weight: 2, opacity: 0.7 });
+    const solid = lines.filter((l) => l.length > 1);
+    if (solid.length) {
+      L.polyline(solid, { color: "#ffffff", weight: 7, opacity: 0.7 }).addTo(this._layer);
+      L.polyline(solid, { color: this._accent, weight: 4, opacity: 0.95 }).addTo(this._layer);
     }
     path.forEach((p) => bounds.extend(p));
     (data.stops || []).forEach((stop, i) => {
@@ -853,9 +1095,22 @@ class DeplacementsPanel extends HTMLElement {
     };
     const bounds = L.latLngBounds([]);
     const yearly = data.period === "year";
-    for (const track of data.tracks || []) {
-      const line = L.polyline(track.coords, {
-        color: colorFor(track.date),
+    const heat = this._heatData;
+    if (heat) {
+      if (heat.cells.length) {
+        const layer = new HeatLayer(heat.cells, heat.max, heat.cell_m).addTo(this._layer);
+        bounds.extend(layer.getBounds());
+        this._heatLegend.addTo(this._map);
+        this._heatLegend.update(heat.max, heat.days);
+      }
+    }
+    for (const track of heat ? [] : data.tracks || []) {
+      const color = colorFor(track.date);
+      const lines = track.lines.filter((l) => l.length > 1);
+      this._gapLinks(track.lines, { color, weight: 1.5, opacity: 0.6 });
+      if (!lines.length) continue;
+      const line = L.polyline(lines, {
+        color,
         weight: yearly ? 2.5 : 3.5,
         opacity: yearly ? 0.55 : 0.85,
       })
@@ -868,7 +1123,7 @@ class DeplacementsPanel extends HTMLElement {
     }
     const places = data.places || [];
     const maxDuration = Math.max(1, ...places.map((p) => p.duration));
-    places.forEach((place, i) => {
+    (heat ? [] : places).forEach((place, i) => {
       const radius = 5 + 13 * Math.sqrt(place.duration / maxDuration);
       const marker = L.circleMarker([place.lat, place.lon], {
         radius,

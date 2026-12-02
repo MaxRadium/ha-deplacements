@@ -31,7 +31,14 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from .analysis import Context, build_gpx, build_view, compute_days, day_bounds
+from .analysis import (
+    Context,
+    build_gpx,
+    build_heat,
+    build_view,
+    compute_days,
+    day_bounds,
+)
 from .const import (
     CONF_ENTITIES,
     CONF_MAX_ACCURACY,
@@ -483,6 +490,13 @@ class TrackManager:
         ctx = self.context()
         return await self.hass.async_add_executor_job(
             build_view, self.store, entity_id, period, day, ctx
+        )
+
+    async def async_heat(self, entity_id: str, period: str, day: date) -> dict[str, Any]:
+        """Carte de chaleur d'une période."""
+        ctx = self.context()
+        return await self.hass.async_add_executor_job(
+            build_heat, self.store, entity_id, period, day, ctx
         )
 
     async def async_gpx(self, entity_id: str, period: str, day: date) -> str:

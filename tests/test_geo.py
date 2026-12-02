@@ -9,6 +9,7 @@ import pytest
 from custom_components.deplacements.analysis import (
     Context,
     build_gpx,
+    build_heat,
     build_view,
     compute_days,
     day_bounds,
@@ -21,6 +22,7 @@ from custom_components.deplacements.geo import (
     aggregate_places,
     compute_day,
     haversine,
+    heat_grid,
     remove_spikes,
     simplify,
 )
@@ -218,3 +220,50 @@ def test_vacuum_frees_disk_space(tmp_path):
     assert store.size() >= before * 0.9  # sans compactage : pas de gain
     assert store.vacuum() is True
     assert store.size() < before * 0.5
+
+
+def test_track_split_at_gaps():
+    """Un vol (aucune position pendant 2 h) coupe la trace en deux tronçons."""
+    start, end = day_bounds(DAY.date(), PARIS)
+    t = start + 8 * 3600
+    paris = [Point(t + 60 * i, 48.85 + 0.001 * i, 2.35, 10) for i in range(5)]
+    nice = [Point(t + 3 * 3600 + 60 * i, 43.70 + 0.001 * i, 7.26, 10) for i in range(5)]
+    res = compute_day(paris + nice, None, None, start, end, end, PARIS, PARAMS, with_points=True)
+    assert len(res["track"]) == 2
+    assert res["breaks"] == [5]
+    # La distance reste comptée (on est bien allé à Nice)
+    assert res["distance"] > 680_000
+
+
+def test_heat_grid_counts_days_not_points():
+    """Chaque cellule compte au plus une fois par jour."""
+    home = [list(HOME)] * 50  # beaucoup de points au même endroit
+    commute = [[HOME[0] + (WORK[0] - HOME[0]) * k / 20, HOME[1] + (WORK[1] - HOME[1]) * k / 20] for k in range(21)]
+    trip = [[48.90, 2.30], [48.91, 2.31]]
+    days = [[home, commute], [home, commute], [home, commute, trip]]
+    cells, cell_m = heat_grid(days, 30)
+    assert cell_m == 30
+    weights = sorted({c[2] for c in cells})
+    assert weights == [1, 3]  # trajet ponctuel : 1 jour ; maison et trajet quotidien : 3 jours
+    home_cells = [c for c in cells if haversine(c[0], c[1], *HOME) < 30]
+    assert home_cells and all(c[2] == 3 for c in home_cells)
+    # Le trajet de 12,6 km est couvert sans trou (cellules de 30 m)
+    assert sum(1 for c in cells if c[2] == 3) >= COMMUTE / 30
+
+
+def test_heat_ignores_gaps(tmp_path):
+    """Pas de chaleur le long de la ligne droite d'un vol."""
+    store = PointStore(str(tmp_path / "t.db"))
+    store.init()
+    start, end = day_bounds(DAY.date(), PARIS)
+    t = start + 8 * 3600
+    rows = [("person.x", t + 60 * i, 48.85 + 0.001 * i, 2.35, 10.0, None, None, "x") for i in range(5)]
+    rows += [("person.x", t + 3 * 3600 + 60 * i, 43.70 + 0.001 * i, 7.26, 10.0, None, None, "x") for i in range(5)]
+    store.insert_points(rows)
+    ctx = Context(tz=PARIS, params=PARAMS, zones=ZONES, now=end - 60)  # le 30 au soir
+    heat = build_heat(store, "person.x", "week", DAY.date(), ctx)
+    assert heat["max"] == 1 and heat["days"] == 1
+    # Aucune cellule au milieu du trajet Paris–Nice (vers Dijon / Lyon)
+    assert not [c for c in heat["cells"] if 44.5 < c[0] < 48.0]
+    view = build_view(store, "person.x", "week", DAY.date(), ctx)
+    assert len(view["tracks"][0]["lines"]) == 2
