@@ -1,0 +1,107 @@
+{
+  "config": {
+    "abort": {
+      "single_instance_allowed": "Déjà configuré. Utilisez « Configurer » sur l'intégration pour modifier les réglages."
+    },
+    "error": {
+      "no_entities": "Choisissez au moins une entité."
+    },
+    "step": {
+      "user": {
+        "title": "Déplacements",
+        "description": "Choisissez les personnes ou traceurs dont les positions seront enregistrées. Un panneau « Déplacements » sera ajouté dans la barre latérale.",
+        "data": {
+          "entities": "Personnes / traceurs à suivre",
+          "max_accuracy": "Précision GPS maximale",
+          "min_distance": "Distance minimale entre deux points",
+          "stop_radius": "Rayon d'un arrêt",
+          "stop_min_duration": "Durée minimale d'un arrêt",
+          "retention_days": "Durée de conservation"
+        },
+        "data_description": {
+          "entities": "Entités person ou device_tracker dont la position (latitude/longitude) sera enregistrée.",
+          "max_accuracy": "Les positions moins précises que cette valeur sont ignorées dans les calculs (elles restent enregistrées).",
+          "min_distance": "Un nouveau point n'est enregistré que si la position a bougé d'au moins cette distance (ou toutes les 5 minutes).",
+          "stop_radius": "Rester dans ce rayon pendant la durée minimale compte comme un arrêt.",
+          "stop_min_duration": "En minutes.",
+          "retention_days": "En jours. 0 = conserver indéfiniment."
+        }
+      }
+    }
+  },
+  "options": {
+    "error": {
+      "no_entities": "Choisissez au moins une entité."
+    },
+    "step": {
+      "init": {
+        "title": "Déplacements",
+        "description": "Les modifications rechargent l'intégration. Les statistiques sont recalculées automatiquement.",
+        "data": {
+          "entities": "Personnes / traceurs à suivre",
+          "max_accuracy": "Précision GPS maximale",
+          "min_distance": "Distance minimale entre deux points",
+          "stop_radius": "Rayon d'un arrêt",
+          "stop_min_duration": "Durée minimale d'un arrêt",
+          "retention_days": "Durée de conservation"
+        },
+        "data_description": {
+          "entities": "Entités person ou device_tracker dont la position (latitude/longitude) sera enregistrée.",
+          "max_accuracy": "Les positions moins précises que cette valeur sont ignorées dans les calculs (elles restent enregistrées).",
+          "min_distance": "Un nouveau point n'est enregistré que si la position a bougé d'au moins cette distance (ou toutes les 5 minutes).",
+          "stop_radius": "Rester dans ce rayon pendant la durée minimale compte comme un arrêt.",
+          "stop_min_duration": "En minutes.",
+          "retention_days": "En jours. 0 = conserver indéfiniment."
+        }
+      }
+    }
+  },
+  "services": {
+    "import_history": {
+      "name": "Importer l'historique",
+      "description": "Importe les positions encore présentes dans l'historique de Home Assistant (recorder).",
+      "fields": {
+        "entity_id": {
+          "name": "Entités",
+          "description": "Par défaut : toutes les entités suivies."
+        },
+        "days": {
+          "name": "Nombre de jours",
+          "description": "Par défaut : tout l'historique disponible."
+        }
+      }
+    },
+    "delete_data": {
+      "name": "Supprimer des positions",
+      "description": "Supprime définitivement les positions enregistrées entre deux dates (incluses).",
+      "fields": {
+        "entity_id": {
+          "name": "Entités",
+          "description": "Par défaut : toutes les entités."
+        },
+        "start": {
+          "name": "Date de début",
+          "description": "Premier jour supprimé."
+        },
+        "end": {
+          "name": "Date de fin",
+          "description": "Dernier jour supprimé."
+        }
+      }
+    },
+    "purge_before": {
+      "name": "Supprimer l'historique antérieur à une date",
+      "description": "Supprime définitivement les positions enregistrées avant la date choisie (ce jour est conservé), puis compacte la base pour libérer l'espace disque.",
+      "fields": {
+        "entity_id": {
+          "name": "Entités",
+          "description": "Par défaut : toutes les entités."
+        },
+        "date": {
+          "name": "Date",
+          "description": "Les positions antérieures à ce jour sont supprimées."
+        }
+      }
+    }
+  }
+}

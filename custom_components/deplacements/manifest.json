@@ -1,0 +1,26 @@
+{
+  "domain": "deplacements",
+  "name": "Déplacements",
+  "after_dependencies": [
+    "recorder",
+    "person",
+    "zone"
+  ],
+  "codeowners": [
+    "@MaxRadium"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "panel_custom",
+    "websocket_api"
+  ],
+  "documentation": "https://github.com/MaxRadium/ha-deplacements",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/MaxRadium/ha-deplacements/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "1.1.0"
+}

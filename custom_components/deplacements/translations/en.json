@@ -1,0 +1,107 @@
+{
+  "config": {
+    "abort": {
+      "single_instance_allowed": "Already configured. Use « Configure » on the integration to change settings."
+    },
+    "error": {
+      "no_entities": "Select at least one entity."
+    },
+    "step": {
+      "user": {
+        "title": "Déplacements",
+        "description": "Choose the people or trackers whose positions will be recorded. A « Déplacements » panel will be added to the sidebar.",
+        "data": {
+          "entities": "People / trackers to record",
+          "max_accuracy": "Maximum GPS accuracy",
+          "min_distance": "Minimum distance between points",
+          "stop_radius": "Stop radius",
+          "stop_min_duration": "Minimum stop duration",
+          "retention_days": "Retention"
+        },
+        "data_description": {
+          "entities": "person or device_tracker entities whose position (latitude/longitude) will be recorded.",
+          "max_accuracy": "Less accurate positions are ignored in calculations (they are still stored).",
+          "min_distance": "A new point is stored only if the position moved at least this distance (or every 5 minutes).",
+          "stop_radius": "Staying within this radius for the minimum duration counts as a stop.",
+          "stop_min_duration": "In minutes.",
+          "retention_days": "In days. 0 = keep forever."
+        }
+      }
+    }
+  },
+  "options": {
+    "error": {
+      "no_entities": "Select at least one entity."
+    },
+    "step": {
+      "init": {
+        "title": "Déplacements",
+        "description": "Changes reload the integration. Statistics are recalculated automatically.",
+        "data": {
+          "entities": "People / trackers to record",
+          "max_accuracy": "Maximum GPS accuracy",
+          "min_distance": "Minimum distance between points",
+          "stop_radius": "Stop radius",
+          "stop_min_duration": "Minimum stop duration",
+          "retention_days": "Retention"
+        },
+        "data_description": {
+          "entities": "person or device_tracker entities whose position (latitude/longitude) will be recorded.",
+          "max_accuracy": "Less accurate positions are ignored in calculations (they are still stored).",
+          "min_distance": "A new point is stored only if the position moved at least this distance (or every 5 minutes).",
+          "stop_radius": "Staying within this radius for the minimum duration counts as a stop.",
+          "stop_min_duration": "In minutes.",
+          "retention_days": "In days. 0 = keep forever."
+        }
+      }
+    }
+  },
+  "services": {
+    "import_history": {
+      "name": "Import history",
+      "description": "Imports positions still available in the Home Assistant history (recorder).",
+      "fields": {
+        "entity_id": {
+          "name": "Entities",
+          "description": "Default: all tracked entities."
+        },
+        "days": {
+          "name": "Number of days",
+          "description": "Default: all available history."
+        }
+      }
+    },
+    "delete_data": {
+      "name": "Delete positions",
+      "description": "Permanently deletes recorded positions between two dates (inclusive).",
+      "fields": {
+        "entity_id": {
+          "name": "Entities",
+          "description": "Default: all entities."
+        },
+        "start": {
+          "name": "Start date",
+          "description": "First deleted day."
+        },
+        "end": {
+          "name": "End date",
+          "description": "Last deleted day."
+        }
+      }
+    },
+    "purge_before": {
+      "name": "Delete history before a date",
+      "description": "Permanently deletes positions recorded before the chosen date (that day is kept), then compacts the database to free disk space.",
+      "fields": {
+        "entity_id": {
+          "name": "Entities",
+          "description": "Default: all entities."
+        },
+        "date": {
+          "name": "Date",
+          "description": "Positions before this day are deleted."
+        }
+      }
+    }
+  }
+}

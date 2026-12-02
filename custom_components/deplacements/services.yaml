@@ -1,0 +1,52 @@
+import_history:
+  fields:
+    entity_id:
+      required: false
+      selector:
+        entity:
+          domain:
+            - person
+            - device_tracker
+          multiple: true
+    days:
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 3650
+          unit_of_measurement: j
+          mode: box
+
+delete_data:
+  fields:
+    entity_id:
+      required: false
+      selector:
+        entity:
+          domain:
+            - person
+            - device_tracker
+          multiple: true
+    start:
+      required: true
+      selector:
+        date:
+    end:
+      required: true
+      selector:
+        date:
+
+purge_before:
+  fields:
+    entity_id:
+      required: false
+      selector:
+        entity:
+          domain:
+            - person
+            - device_tracker
+          multiple: true
+    date:
+      required: true
+      selector:
+        date:
