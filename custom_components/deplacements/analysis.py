@@ -29,6 +29,9 @@ from .store import PointStore
 ACTIVE_DAY_MIN_DISTANCE = 200.0  # m
 TRACK_TOLERANCE = {"week": 10.0, "month": 20.0, "year": 60.0}
 HEAT_CELL_M = {"day": 15.0, "week": 20.0, "month": 30.0, "year": 40.0}
+# Traces du style « Traces » : plus fines que celles de la vue, pour que les
+# passages répétés se superposent au lieu de former des lignes parallèles.
+HEAT_LINE_TOLERANCE = {"day": 10.0, "week": 10.0, "month": 10.0, "year": 15.0}
 
 
 @dataclass(frozen=True)
@@ -219,7 +222,15 @@ def build_period_view(
             best = {"date": key, "distance": data["distance"]}
         lines = [round_coords(simplify(line, tolerance)) for line in data["track"]]
         if data["distance"] >= 1 and any(len(line) >= 2 for line in lines):
-            tracks.append({"date": key, "distance": data["distance"], "lines": lines})
+            tracks.append(
+                {
+                    "date": key,
+                    "distance": data["distance"],
+                    "lines": lines,
+                    # Ancien format (panneau 1.1 resté en mémoire après une mise à jour)
+                    "coords": [c for line in lines for c in line],
+                }
+            )
         all_stops.extend(data["stops"])
 
     result: dict[str, Any] = {
@@ -246,14 +257,23 @@ def build_period_view(
 
 
 def build_heat(
-    store: PointStore, entity_id: str, period: str, day: date, ctx: Context
+    store: PointStore,
+    entity_id: str,
+    period: str,
+    day: date,
+    ctx: Context,
+    with_lines: bool = False,
 ) -> dict[str, Any]:
-    """Carte de chaleur d'une période (jours de passage par cellule)."""
+    """Carte de chaleur d'une période (jours de passage par cellule).
+
+    Avec ``with_lines``, ajoute les traces de chaque journée (une liste de
+    polylignes par jour) pour le style « Traces » du panneau.
+    """
     days = period_days(period, day)
     results = compute_days(store, entity_id, days, ctx)
     days_lines = [results[k]["track"] for k in sorted(results) if results[k]["track"]]
     cells, cell_m = heat_grid(days_lines, HEAT_CELL_M.get(period, 20.0))
-    return {
+    heat: dict[str, Any] = {
         "period": period,
         "first_day": days[0].isoformat(),
         "last_day": days[-1].isoformat(),
@@ -262,6 +282,14 @@ def build_heat(
         "max": max((c[2] for c in cells), default=0),
         "cells": cells,
     }
+    if with_lines:
+        tolerance = HEAT_LINE_TOLERANCE.get(period, 10.0)
+        # Un point isolé (entre deux trous de positions) ne trace rien : on l'omet.
+        heat["lines"] = [
+            [round_coords(simplify(line, tolerance)) for line in lines if len(line) > 1]
+            for lines in days_lines
+        ]
+    return heat
 
 
 def build_view(

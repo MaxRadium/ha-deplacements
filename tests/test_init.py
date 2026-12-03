@@ -147,9 +147,10 @@ async def test_recording_views_sensor_gpx(
 
     # Panneau et fichiers statiques
     panel = hass.data[DATA_PANELS]["deplacements"]
-    assert panel.config["_panel_custom"]["module_url"].startswith(
-        "/deplacements_static/deplacements-panel.js?v="
-    )
+    module_url = panel.config["_panel_custom"]["module_url"]
+    assert module_url.startswith("/deplacements_static/deplacements-panel.js?v=")
+    # Nom d'élément propre à la version du fichier (même empreinte que ?v=)
+    assert panel.config["_panel_custom"]["name"] == "deplacements-panel-" + module_url.split("?v=")[1]
     client = await hass_client()
     resp = await client.get("/deplacements_static/leaflet/leaflet.css")
     assert resp.status == 200
@@ -237,6 +238,17 @@ async def test_recording_views_sensor_gpx(
     heat = msg["result"]
     assert heat["days"] >= 1 and heat["max"] >= 1
     assert len(heat["cells"]) > COMMUTE / heat["cell_m"]
+    assert "lines" not in heat
+    # Style « Traces » : une liste de polylignes par journée avec trajet
+    await ws.send_json_auto_id(
+        {"type": "deplacements/heat", "entity_id": "person.alice", "period": "week",
+         "date": "2026-11-30", "lines": True}
+    )
+    msg = await ws.receive_json()
+    assert msg["success"], msg
+    lines = msg["result"]["lines"]
+    assert len(lines) == heat["days"]
+    assert all(len(line) >= 2 for day_lines in lines for line in day_lines)
 
     # Erreurs
     await ws.send_json_auto_id(

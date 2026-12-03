@@ -267,3 +267,28 @@ def test_heat_ignores_gaps(tmp_path):
     assert not [c for c in heat["cells"] if 44.5 < c[0] < 48.0]
     view = build_view(store, "person.x", "week", DAY.date(), ctx)
     assert len(view["tracks"][0]["lines"]) == 2
+    # Traces du style « Traces » : la coupure est conservée (pas de ligne droite)
+    lines = build_heat(store, "person.x", "week", DAY.date(), ctx, with_lines=True)["lines"]
+    assert len(lines) == 1 and len(lines[0]) == 2
+
+
+def test_panel_version_matches_integration():
+    """Le panneau et l'intégration annoncent la même version."""
+    import re
+    from pathlib import Path
+
+    from custom_components.deplacements.const import VERSION
+
+    js = Path("custom_components/deplacements/frontend/deplacements-panel.js").read_text()
+    assert re.search(r'const PANEL_VERSION = "([^"]+)"', js).group(1) == VERSION
+    manifest = Path("custom_components/deplacements/manifest.json").read_text()
+    assert f'"version": "{VERSION}"' in manifest
+
+
+def test_period_tracks_keep_legacy_format(tmp_path):
+    """Les traces existent aussi à l'ancien format (panneau resté en mémoire)."""
+    store = _fill_store(tmp_path, 1)
+    ctx = Context(tz=PARIS, params=PARAMS, zones=ZONES, now=(DAY + timedelta(days=2)).timestamp())
+    track = build_view(store, "person.test", "week", DAY.date(), ctx)["tracks"][0]
+    assert track["lines"] and track["coords"]
+    assert track["coords"] == [c for line in track["lines"] for c in line]

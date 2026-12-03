@@ -492,11 +492,13 @@ class TrackManager:
             build_view, self.store, entity_id, period, day, ctx
         )
 
-    async def async_heat(self, entity_id: str, period: str, day: date) -> dict[str, Any]:
-        """Carte de chaleur d'une période."""
+    async def async_heat(
+        self, entity_id: str, period: str, day: date, lines: bool = False
+    ) -> dict[str, Any]:
+        """Carte de chaleur d'une période (avec les traces par jour si demandé)."""
         ctx = self.context()
         return await self.hass.async_add_executor_job(
-            build_heat, self.store, entity_id, period, day, ctx
+            build_heat, self.store, entity_id, period, day, ctx, lines
         )
 
     async def async_gpx(self, entity_id: str, period: str, day: date) -> str:

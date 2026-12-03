@@ -14,7 +14,7 @@ Enregistre en continu les positions d'une ou plusieurs personnes (`person.*`) ou
 - **Import automatique** à l'installation de l'historique encore disponible dans le recorder.
 - **Vue jour** : trace complète, distance, temps en déplacement, distance par heure, chronologie arrêts/trajets (arrêts nommés d'après vos zones HA).
 - **Vues semaine / mois / année** : distance par jour ou par mois, calendrier annuel cliquable, toutes les traces sur la carte, lieux les plus fréquentés (temps passé, nombre de visites), record, jours actifs.
-- **Carte de chaleur** (bouton « Chaleur » sur la carte, vues semaine / mois / année) : les zones et trajets les plus fréquentés, mesurés en **nombre de jours de passage** — indépendant du nombre de positions envoyées par le téléphone. Rouge = presque tous les jours, bleu = occasionnel.
+- **Carte de chaleur** (bouton « Chaleur » sur la carte, vues semaine / mois / année) : les zones et trajets les plus fréquentés, mesurés en **nombre de jours de passage** — indépendant du nombre de positions envoyées par le téléphone. Trois styles au choix dans la légende (mémorisé sur l'appareil) : **Traces** (les rues empruntées, plus vives quand vous y passez souvent), **Grille** (hexagones) et **Taches** (densité classique).
 - **Trous de positions** (téléphone éteint, tunnel, avion) : la trace est interrompue et la portion inconnue dessinée en pointillés ; elle est ignorée par la carte de chaleur.
 - **Fonds de carte** : OpenStreetMap, Plan IGN, photos aériennes IGN (sans clé d'API). Mode sombre suivi automatiquement.
 - **Export GPX** de n'importe quelle période (une trace par jour).
@@ -37,7 +37,7 @@ Enregistre en continu les positions d'une ou plusieurs personnes (`person.*`) ou
 3. Installer **Déplacements**, puis redémarrer Home Assistant (une réparation le propose dans Paramètres → Système → Réparations).
 4. **Paramètres → Appareils et services → Ajouter une intégration → Déplacements**, choisir les personnes à suivre.
 
-Le Marketplace crée ensuite une entité de mise à jour : les nouvelles versions apparaissent comme les autres mises à jour de Home Assistant. Avec une version plus ancienne de Home Assistant, HACS fonctionne de la même façon (⋮ → Dépôts personnalisés → catégorie *Intégration*).
+Le Marketplace crée ensuite une entité de mise à jour : les nouvelles versions apparaissent comme les autres mises à jour de Home Assistant. Après une mise à jour, redémarrez Home Assistant puis rechargez la page (sur l'application mobile : fermez-la et rouvrez-la) ; un bandeau dans le panneau le rappelle si l'ancienne version est encore active. Avec une version plus ancienne de Home Assistant, HACS fonctionne de la même façon (⋮ → Dépôts personnalisés → catégorie *Intégration*).
 
 ### Manuelle
 
@@ -77,7 +77,10 @@ Les services de suppression compactent ensuite la base (`VACUUM`) pour rendre l'
 
 ## Fonctionnement
 
-- **Carte de chaleur** : chaque trace du jour est découpée en cellules (20 m pour une semaine, 30 m pour un mois, 40 m pour une année) ; une cellule compte au plus une fois par jour. La couleur d'un point est le plus grand nombre de jours dans son voisinage (échelle logarithmique), pas une somme : elle reste fidèle à la légende.
+- **Carte de chaleur** : une journée compte au plus une fois en un même endroit, même si vous y repassez plusieurs fois ou si le téléphone envoie beaucoup de positions. Échelle de couleur logarithmique.
+  - *Traces* : chaque journée est tracée en un seul trait et ajoute 1 aux pixels qu'elle touche ; la couleur est relative au maximum **de la vue affichée** (elle s'adapte quand on zoome). Traces simplifiées à 10 m (15 m pour une année).
+  - *Grille* : les traces sont découpées en cellules (20 m pour une semaine, 30 m pour un mois, 40 m pour une année) ; chaque hexagone prend le plus grand nombre de jours des cellules qu'il contient.
+  - *Taches* : densité additive des mêmes cellules, sans échelle en jours.
 - Chaque changement de position de l'entité suivie est enregistré (horodatage, latitude, longitude, précision, altitude, vitesse, état).
 - **Distance** : somme des segments entre positions, en ignorant les mouvements plus petits que la précision GPS (bruit à l'arrêt) et les sauts aberrants (aller-retour éclair vers un point lointain). Un vrai trajet rapide (train, avion) est conservé.
 - **Temps en déplacement** : segments parcourus à plus de 1,8 km/h. C'est une estimation qui dépend de la fréquence des positions envoyées par le téléphone.
@@ -107,7 +110,7 @@ Le rythme réel dépend du téléphone : la fenêtre **Données** du panneau l'a
 
 ```bash
 pip install pytest-homeassistant-custom-component
-pytest            # 23 tests : calculs, carte de chaleur, config flow, websocket, capteur, GPX, import, purge, droits
+pytest            # 25 tests : calculs, carte de chaleur, config flow, websocket, capteur, GPX, import, purge, droits
 ```
 
 ## Licences

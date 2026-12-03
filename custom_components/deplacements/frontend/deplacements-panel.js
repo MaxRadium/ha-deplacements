@@ -5,6 +5,20 @@
 import * as L from "./leaflet/leaflet.esm.js";
 
 const LEAFLET_CSS = new URL("./leaflet/leaflet.css", import.meta.url).href;
+// Doit rester identique à VERSION dans const.py (vérifié par les tests).
+const PANEL_VERSION = "1.3.0";
+// Nom d'élément propre à cette version du fichier (paramètre ?v= posé par le serveur).
+const PANEL_HASH = new URL(import.meta.url).searchParams.get("v");
+const PANEL_TAG = PANEL_HASH ? `deplacements-panel-${PANEL_HASH}` : "deplacements-panel";
+const compareVersions = (a, b) => {
+  const pa = String(a).split(".").map(Number);
+  const pb = String(b).split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return Math.sign(d);
+  }
+  return 0;
+};
 const STORAGE_PREFIX = "deplacements.";
 
 const PERIODS = [
@@ -164,41 +178,52 @@ const storage = {
 const palette = (i, n) => `hsl(${Math.round((205 + (i * 360) / n) % 360)} 70% 48%)`;
 
 // ------------------------------------------------------------------ carte de chaleur
-const HEAT_GRADIENT = [
-  [0.0, "#313695"],
-  [0.25, "#4575b4"],
-  [0.45, "#74add1"],
-  [0.6, "#abd9e9"],
-  [0.72, "#fee090"],
-  [0.84, "#fdae61"],
-  [0.93, "#f46d43"],
-  [1.0, "#d73027"],
+// Trois styles au choix, mémorisé sur l'appareil.
+const HEAT_STYLES = [
+  {
+    id: "lines",
+    label: "Traces",
+    title: "Les rues empruntées, plus vives là où vous passez souvent",
+    stops: [[0, "#5e0a7a"], [0.3, "#c2185b"], [0.6, "#f4511e"], [0.85, "#ffb300"], [1, "#fff59d"]],
+  },
+  {
+    id: "hex",
+    label: "Grille",
+    title: "Hexagones colorés selon le nombre de jours de passage",
+    stops: [[0, "#fde0c5"], [0.25, "#facba6"], [0.5, "#f59e72"], [0.75, "#e8590c"], [1, "#a1280b"]],
+  },
+  {
+    id: "blur",
+    label: "Taches",
+    title: "Densité de passage, façon carte de chaleur classique",
+    stops: [[0, "#0000ff"], [0.35, "#00ffff"], [0.55, "#00ff00"], [0.75, "#ffff00"], [1, "#ff0000"]],
+  },
 ];
-const HEAT_CSS_GRADIENT = `linear-gradient(to right, ${HEAT_GRADIENT.map(([o, c]) => `${c} ${o * 100}%`).join(", ")})`;
-let heatPalette = null;
-const getHeatPalette = () => {
-  if (!heatPalette) {
+const heatStyle = (id) => HEAT_STYLES.find((s) => s.id === id) || HEAT_STYLES[0];
+const heatGradientCss = (style) =>
+  `linear-gradient(to right, ${style.stops.map(([o, c]) => `${c} ${o * 100}%`).join(", ")})`;
+const heatPalettes = {};
+const getHeatPalette = (style) => {
+  if (!heatPalettes[style.id]) {
     const canvas = document.createElement("canvas");
     canvas.width = 256;
     canvas.height = 1;
     const ctx = canvas.getContext("2d");
     const gradient = ctx.createLinearGradient(0, 0, 256, 0);
-    HEAT_GRADIENT.forEach(([offset, color]) => gradient.addColorStop(offset, color));
+    style.stops.forEach(([offset, color]) => gradient.addColorStop(offset, color));
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, 256, 1);
-    heatPalette = ctx.getImageData(0, 0, 256, 1).data;
+    heatPalettes[style.id] = ctx.getImageData(0, 0, 256, 1).data;
   }
-  return heatPalette;
+  return heatPalettes[style.id];
 };
+const metersPerPixel = (map) =>
+  (40075016.686 * Math.cos((map.getCenter().lat * Math.PI) / 180)) / (256 * 2 ** map.getZoom());
+// Niveau 0..255 sur une échelle logarithmique (1 jour → bas, max → haut)
+const heatLevel = (value, max) => (max > 1 ? Math.round((Math.log1p(value) / Math.log1p(max)) * 255) : 255);
 
-// Calque canvas : chaque cellule [lat, lon, jours] devient une tache floue ;
-// l'intensité (échelle logarithmique) est ensuite colorée par la palette.
-const HeatLayer = L.Layer.extend({
-  initialize(cells, max, cellMeters) {
-    this._cells = cells;
-    this._max = Math.max(1, max);
-    this._cellMeters = cellMeters;
-  },
+// Base commune : un canvas de la taille de la carte, redessiné à chaque déplacement.
+const HeatCanvas = L.Layer.extend({
   onAdd(map) {
     this._map = map;
     this._canvas = L.DomUtil.create("canvas", "dp-heat leaflet-zoom-hide");
@@ -212,76 +237,30 @@ const HeatLayer = L.Layer.extend({
     L.DomUtil.remove(this._canvas);
     this._canvas = null;
   },
-  getBounds() {
-    return L.latLngBounds(this._cells.map((c) => [c[0], c[1]]));
-  },
   _reset() {
     if (!this._canvas) return;
     const size = this._map.getSize();
+    // Rendu net sur les écrans haute densité (plafonné à 2 pour rester rapide)
+    const ratio = Math.min(2, window.devicePixelRatio || 1);
     L.DomUtil.setPosition(this._canvas, this._map.containerPointToLayerPoint([0, 0]));
-    this._canvas.width = size.x;
-    this._canvas.height = size.y;
+    this._canvas.width = Math.round(size.x * ratio);
+    this._canvas.height = Math.round(size.y * ratio);
     this._canvas.style.width = `${size.x}px`;
     this._canvas.style.height = `${size.y}px`;
-    if (size.x && size.y) this._draw(size);
-  },
-  _draw(size) {
-    const map = this._map;
+    if (!size.x || !size.y) return;
     const ctx = this._canvas.getContext("2d", { willReadFrequently: true });
-    ctx.clearRect(0, 0, size.x, size.y);
-    const lat = map.getCenter().lat;
-    const metersPerPx = (40075016.686 * Math.cos((lat * Math.PI) / 180)) / (256 * 2 ** map.getZoom());
-    const radius = Math.max(8, Math.min(40, (this._cellMeters / metersPerPx) * 2));
-    const diameter = Math.ceil(radius * 2);
-    // Taches pré-calculées par niveau : canal rouge = niveau (disque plein),
-    // canal vert = flou des bords. En mode « lighten », chaque canal garde le
-    // MAXIMUM des taches superposées : la couleur d'un pixel est le plus grand
-    // nombre de jours dans le rayon (pas une somme), la transparence suit le flou.
-    const LEVELS = 32;
-    const stamps = [];
-    for (let k = 0; k < LEVELS; k++) {
-      const stamp = document.createElement("canvas");
-      stamp.width = stamp.height = diameter;
-      const sctx = stamp.getContext("2d");
-      const radial = sctx.createRadialGradient(radius, radius, 0, radius, radius, radius);
-      radial.addColorStop(0, "rgb(0,255,0)");
-      radial.addColorStop(1, "rgb(0,0,0)");
-      sctx.fillStyle = "#000";
-      sctx.fillRect(0, 0, diameter, diameter);
-      sctx.fillStyle = radial;
-      sctx.fillRect(0, 0, diameter, diameter);
-      sctx.globalCompositeOperation = "lighten";
-      sctx.fillStyle = `rgb(${Math.round((k / (LEVELS - 1)) * 255)},0,0)`;
-      sctx.beginPath();
-      sctx.arc(radius, radius, radius, 0, 2 * Math.PI);
-      sctx.fill();
-      stamps.push(stamp);
-    }
-    // Regroupement par cases d'écran : on garde le maximum de jours, pas la somme.
-    const step = Math.max(1.5, radius / 4);
-    const grid = new Map();
-    for (const c of this._cells) {
-      const p = map.latLngToContainerPoint([c[0], c[1]]);
-      if (p.x < -radius || p.y < -radius || p.x > size.x + radius || p.y > size.y + radius) continue;
-      const key = `${Math.floor(p.x / step)},${Math.floor(p.y / step)}`;
-      const current = grid.get(key);
-      if (!current || c[2] > current[2]) grid.set(key, [p.x, p.y, c[2]]);
-    }
-    ctx.fillStyle = "#000";
-    ctx.fillRect(0, 0, size.x, size.y);
-    ctx.globalCompositeOperation = "lighten";
-    const logMax = Math.log1p(this._max);
-    for (const [x, y, w] of grid.values()) {
-      const intensity = this._max > 1 ? Math.max(0.12, Math.log1p(w) / logMax) : 1;
-      ctx.drawImage(stamps[Math.round(intensity * (LEVELS - 1))], x - radius, y - radius);
-    }
-    ctx.globalCompositeOperation = "source-over";
-    const image = ctx.getImageData(0, 0, size.x, size.y);
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    this._draw(size, ctx, ratio);
+  },
+  // Colore un canvas « niveaux » (canal rouge = niveau, alpha = présence)
+  _colorize(ctx, style, alphaOf) {
+    const { width, height } = ctx.canvas;
+    const image = ctx.getImageData(0, 0, width, height);
     const px = image.data;
-    const palette = getHeatPalette();
+    const palette = getHeatPalette(style);
     for (let i = 0; i < px.length; i += 4) {
-      const g = px[i + 1];
-      if (g < 3) {
+      const alpha = alphaOf(px, i);
+      if (!alpha) {
         px[i + 3] = 0;
         continue;
       }
@@ -289,8 +268,187 @@ const HeatLayer = L.Layer.extend({
       px[i] = palette[j];
       px[i + 1] = palette[j + 1];
       px[i + 2] = palette[j + 2];
-      px[i + 3] = Math.min(230, g);
+      px[i + 3] = alpha;
     }
+    return image;
+  },
+});
+
+// Style « Traces » : chaque journée est tracée en un seul trait (ses propres
+// chevauchements ne comptent qu'une fois) et ajoute +1 aux pixels touchés.
+// La couleur dépend du nombre de jours passés par ce pixel, relatif au maximum
+// de la vue (compteur plafonné à 255 jours).
+const HeatLinesLayer = HeatCanvas.extend({
+  initialize(days, onScale) {
+    this._days = days
+      .map((lines) => lines.filter((line) => line.length > 1))
+      .filter((lines) => lines.length)
+      .map((lines) => ({ lines, bounds: L.latLngBounds(lines.flat()) }));
+    this._onScale = onScale;
+  },
+  getBounds() {
+    const bounds = L.latLngBounds([]);
+    this._days.forEach((day) => bounds.extend(day.bounds));
+    return bounds;
+  },
+  _draw(size, ctx, ratio) {
+    const map = this._map;
+    const zoom = map.getZoom();
+    const view = map.getBounds();
+    const { width: W, height: H } = ctx.canvas;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+    // « lighter » additionne : rgb(1,1,1) opaque = +1 par jour, sans arrondi d'opacité
+    ctx.globalCompositeOperation = "lighter";
+    ctx.strokeStyle = "rgb(1, 1, 1)";
+    ctx.lineWidth = zoom >= 16 ? 4 : zoom >= 14 ? 3 : zoom >= 11 ? 2.2 : 1.6;
+    ctx.lineJoin = ctx.lineCap = "round";
+    for (const day of this._days) {
+      if (!view.intersects(day.bounds)) continue;
+      ctx.beginPath();
+      for (const line of day.lines) {
+        line.forEach((c, i) => {
+          const p = map.latLngToContainerPoint(c);
+          if (i) ctx.lineTo(p.x, p.y);
+          else ctx.moveTo(p.x, p.y);
+        });
+      }
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation = "source-over";
+    // Nombre de jours max dans la vue (canal rouge = compteur)
+    const counts = ctx.getImageData(0, 0, W, H).data;
+    let max = 0;
+    for (let i = 0; i < counts.length; i += 4) if (counts[i] > max) max = counts[i];
+    const levels = new Uint8Array(256);
+    for (let v = 1; v < 256; v++) levels[v] = heatLevel(v, max);
+    const image = this._colorize(ctx, heatStyle("lines"), (px, i) => {
+      const v = px[i];
+      if (!v) return 0;
+      px[i] = levels[v];
+      return 255;
+    });
+    // Liseré sombre discret pour détacher les traces du fond de carte
+    const tmp = (this._tmp ||= document.createElement("canvas"));
+    tmp.width = W;
+    tmp.height = H;
+    tmp.getContext("2d").putImageData(image, 0, 0);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+    ctx.shadowBlur = 3 * ratio;
+    ctx.drawImage(tmp, 0, 0);
+    ctx.restore();
+    this._onScale?.(max);
+  },
+});
+
+// Style « Grille » : hexagones de taille fixe à l'écran (au moins une cellule
+// de calcul), colorés par le plus grand nombre de jours de passage qu'ils contiennent.
+const HeatHexLayer = HeatCanvas.extend({
+  initialize(cells, max, cellMeters) {
+    this._cells = cells;
+    this._max = Math.max(1, max);
+    this._cellMeters = cellMeters;
+  },
+  getBounds() {
+    return L.latLngBounds(this._cells.map((c) => [c[0], c[1]]));
+  },
+  _draw(size, ctx) {
+    const map = this._map;
+    const r = Math.max(8, (this._cellMeters / metersPerPixel(map)) * 0.75);
+    const w = Math.sqrt(3) * r;
+    const h = 1.5 * r;
+    const bins = new Map();
+    for (const c of this._cells) {
+      const p = map.latLngToContainerPoint([c[0], c[1]]);
+      if (p.x < -w || p.y < -w || p.x > size.x + w || p.y > size.y + w) continue;
+      // Hexagone le plus proche parmi les candidats voisins (lignes décalées)
+      const row0 = Math.round(p.y / h);
+      let best = null;
+      let bestDist = Infinity;
+      for (let row = row0 - 1; row <= row0 + 1; row++) {
+        const shift = row & 1 ? w / 2 : 0;
+        const col = Math.round((p.x - shift) / w);
+        const cx = col * w + shift;
+        const cy = row * h;
+        const dist = (cx - p.x) ** 2 + (cy - p.y) ** 2;
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = [`${row},${col}`, cx, cy];
+        }
+      }
+      const current = bins.get(best[0]);
+      if (!current || c[2] > current[2]) bins.set(best[0], [best[1], best[2], c[2]]);
+    }
+    const palette = getHeatPalette(heatStyle("hex"));
+    const corners = [...Array(6)].map((_, i) => {
+      const a = Math.PI / 6 + (i * Math.PI) / 3;
+      return [(r - 0.6) * Math.cos(a), (r - 0.6) * Math.sin(a)];
+    });
+    ctx.lineWidth = 0.8;
+    ctx.strokeStyle = "rgba(90, 30, 5, 0.35)";
+    for (const [x, y, v] of bins.values()) {
+      const j = heatLevel(v, this._max) * 4;
+      ctx.beginPath();
+      corners.forEach(([dx, dy]) => ctx.lineTo(x + dx, y + dy));
+      ctx.closePath();
+      ctx.fillStyle = `rgba(${palette[j]}, ${palette[j + 1]}, ${palette[j + 2]}, 0.9)`;
+      ctx.fill();
+      ctx.stroke();
+    }
+  },
+});
+
+// Style « Taches » : densité additive (façon carte de chaleur classique).
+const HeatBlurLayer = HeatCanvas.extend({
+  initialize(cells, max, cellMeters) {
+    this._cells = cells;
+    this._max = Math.max(1, max);
+    this._cellMeters = cellMeters;
+  },
+  getBounds() {
+    return L.latLngBounds(this._cells.map((c) => [c[0], c[1]]));
+  },
+  _draw(size, ctx) {
+    const map = this._map;
+    const radius = Math.max(10, Math.min(30, (this._cellMeters / metersPerPixel(map)) * 0.9));
+    const d = Math.ceil(radius * 4);
+    // Tache floue (ombre d'un disque dessiné hors champ)
+    const stamp = document.createElement("canvas");
+    stamp.width = stamp.height = d;
+    const s = stamp.getContext("2d");
+    s.shadowOffsetX = s.shadowOffsetY = d * 2;
+    s.shadowBlur = radius;
+    s.shadowColor = "#000";
+    s.beginPath();
+    s.arc(d / 2 - d * 2, d / 2 - d * 2, radius, 0, 2 * Math.PI);
+    s.fill();
+    // Regroupement par cases de 4 px (maximum) pour ne pas sur-empiler
+    const step = 4;
+    const grid = new Map();
+    for (const c of this._cells) {
+      const p = map.latLngToContainerPoint([c[0], c[1]]);
+      if (p.x < -d || p.y < -d || p.x > size.x + d || p.y > size.y + d) continue;
+      const key = `${Math.floor(p.x / step)},${Math.floor(p.y / step)}`;
+      const current = grid.get(key);
+      if (!current || c[2] > current[2]) grid.set(key, [p.x, p.y, c[2]]);
+    }
+    for (const [x, y, v] of grid.values()) {
+      ctx.globalAlpha = Math.min(1, 0.08 + (0.35 * heatLevel(v, this._max)) / 255);
+      ctx.drawImage(stamp, x - d / 2, y - d / 2);
+    }
+    ctx.globalAlpha = 1;
+    const image = this._colorize(ctx, heatStyle("blur"), (px, i) => {
+      const a = px[i + 3];
+      if (!a) return 0;
+      px[i] = a;
+      return Math.min(255, 60 + a);
+    });
     ctx.putImageData(image, 0, 0);
   },
 });
@@ -328,20 +486,55 @@ const HeatControl = L.Control.extend({
   },
 });
 
-// Légende de la carte de chaleur
+// Légende de la carte de chaleur, avec le choix du style
 const HeatLegend = L.Control.extend({
   options: { position: "bottomright" },
+  initialize(onStyle) {
+    this._onStyle = onStyle;
+    this._state = {};
+  },
   onAdd() {
     this._div = L.DomUtil.create("div", "dp-heat-legend");
     L.DomEvent.disableClickPropagation(this._div);
+    L.DomEvent.disableScrollPropagation(this._div);
+    L.DomEvent.on(this._div, "click", (ev) => {
+      const button = ev.target.closest("[data-heat-style]");
+      if (button && button.dataset.heatStyle !== this._state.style) this._onStyle(button.dataset.heatStyle);
+    });
+    this._paint();
     return this._div;
   },
-  update(max, days) {
-    const mid = Math.max(1, Math.round(Math.expm1(Math.log1p(max) / 2)));
-    this._div.innerHTML = `<div class="t">Jours de passage</div>
-      <div class="bar" style="background:${HEAT_CSS_GRADIENT}"></div>
-      <div class="scale"><span>1</span>${max > 2 ? `<span>${mid}</span>` : ""}<span>${max}</span></div>
-      <div class="n">sur ${days} jour${days > 1 ? "s" : ""} enregistré${days > 1 ? "s" : ""}</div>`;
+  update(state) {
+    this._state = { ...this._state, ...state };
+    this._paint();
+  },
+  _paint() {
+    if (!this._div || !this._state.style) return;
+    const { style: id, max = 0, days = 0 } = this._state;
+    const style = heatStyle(id);
+    const buttons = HEAT_STYLES.map(
+      (s) =>
+        `<button type="button" data-heat-style="${s.id}" class="${s.id === id ? "active" : ""}"` +
+        ` aria-pressed="${s.id === id}" title="${escapeHtml(s.title)}">${s.label}</button>`,
+    ).join("");
+    let title = "Jours de passage";
+    let scale;
+    if (id === "blur") {
+      title = "Densité de passage";
+      scale = "<span>faible</span><span>forte</span>";
+    } else if (!max) {
+      scale = `<span>Aucune trace dans cette vue</span>`;
+    } else {
+      const mid = Math.max(1, Math.round(Math.expm1(Math.log1p(max) / 2)));
+      scale = `<span>1</span>${max > 2 ? `<span>${mid}</span>` : ""}<span>${max}</span>`;
+    }
+    if (id === "lines") title += " <small>(dans la vue)</small>";
+    this._div.innerHTML = `<div class="styles" role="group" aria-label="Style de la carte de chaleur">${buttons}</div>
+      <div class="t">${title}</div>
+      <div class="bar" style="background:${heatGradientCss(style)}"></div>
+      <div class="scale">${scale}</div>
+      <div class="n">sur ${days} jour${days > 1 ? "s" : ""} avec trajet${days > 1 ? "s" : ""}</div>
+      <div class="n">Touchez « Chaleur » pour revoir les trajets</div>`;
   },
 });
 
@@ -437,6 +630,12 @@ button, select, input { font: inherit; color: inherit; }
 :host([narrow]) .btn.iconable svg { display: block; }
 :host([narrow]) .btn.iconable .lbl { display: none; }
 
+.banner {
+  border-radius: var(--dp-radius); padding: 10px 14px; font-size: 14px;
+  background: color-mix(in srgb, var(--warning-color, #ff9800) 18%, var(--dp-card));
+  border: 1px solid var(--warning-color, #ff9800);
+}
+.banner[hidden] { display: none; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .card {
   background: var(--dp-card); border-radius: var(--dp-radius); border: 1px solid var(--dp-border);
@@ -566,6 +765,16 @@ button, select, input { font: inherit; color: inherit; }
 .dp-heat-legend .bar { height: 8px; border-radius: 4px; }
 .dp-heat-legend .scale { display: flex; justify-content: space-between; margin-top: 2px; }
 .dp-heat-legend .n { color: var(--dp-muted); margin-top: 2px; }
+.dp-heat-legend small { font-weight: 400; color: var(--dp-muted); }
+.dp-heat-legend .styles {
+  display: flex; gap: 2px; margin-bottom: 6px; padding: 2px; border-radius: 7px;
+  background: var(--secondary-background-color, rgba(0, 0, 0, 0.06));
+}
+.dp-heat-legend .styles button {
+  flex: 1; border: 0; background: transparent; padding: 5px 8px; border-radius: 5px;
+  font-size: 12px; cursor: pointer; color: inherit; white-space: nowrap;
+}
+.dp-heat-legend .styles button.active { background: #e65100; color: #fff; font-weight: 500; }
 :host([dark]) .dp-heat-ctrl a:not(.active) { background: var(--dp-card); color: var(--primary-text-color); }
 :host([dark]) .dp-heat-ctrl a.active { background: #e65100; color: #fff; }
 
@@ -608,6 +817,8 @@ class DeplacementsPanel extends HTMLElement {
     this._heatMode = storage.get("heat") === "1";
     this._heatData = null;
     this._heatLayer = null;
+    this._heatStyle = heatStyle(storage.get("heatStyle")).id;
+    this._keepView = false;
     this._date = null;
     this._entity = null;
     this._entities = [];
@@ -685,6 +896,7 @@ class DeplacementsPanel extends HTMLElement {
         <span class="entity-wrap" hidden><select class="entity" aria-label="Personne"></select>${svgIcon(ICONS.down)}</span>
       </div>
       <div class="content">
+        <div class="banner" hidden></div>
         <div class="toolbar">
           <div class="tabs" role="tablist">
             ${PERIODS.map((p) => `<button role="tab" data-period="${p.id}">${p.label}</button>`).join("")}
@@ -730,6 +942,7 @@ class DeplacementsPanel extends HTMLElement {
       modal: $(".modal"),
       dlgBody: $(".dlg-body"),
       cards: $(".cards"),
+      banner: $(".banner"),
       map: $(".map"),
       overlay: $(".overlay"),
       side: $(".side"),
@@ -786,7 +999,7 @@ class DeplacementsPanel extends HTMLElement {
     L.control.layers(layers, null, { position: "topright" }).addTo(this._map);
     L.control.scale({ imperial: false }).addTo(this._map);
     this._heatControl = new HeatControl(() => this._toggleHeat()).addTo(this._map);
-    this._heatLegend = new HeatLegend();
+    this._heatLegend = new HeatLegend((id) => this._setHeatStyle(id));
     this._map.on("baselayerchange", (ev) => storage.set("basemap", ev.layer._dpId));
     this._layer = L.layerGroup().addTo(this._map);
     this._map.on("popupopen", (ev) => {
@@ -815,6 +1028,7 @@ class DeplacementsPanel extends HTMLElement {
     try {
       const config = await this._hass.callWS({ type: "deplacements/config" });
       this._entities = config.entities || [];
+      this._checkVersion(config.version);
     } catch (err) {
       this._showError(err);
       return;
@@ -836,6 +1050,19 @@ class DeplacementsPanel extends HTMLElement {
     this._load();
   }
 
+  _checkVersion(serverVersion) {
+    const banner = this._els.banner;
+    if (!serverVersion || compareVersions(serverVersion, PANEL_VERSION) === 0) {
+      banner.hidden = true;
+      return;
+    }
+    banner.textContent =
+      compareVersions(serverVersion, PANEL_VERSION) > 0
+        ? `Déplacements ${serverVersion} est installé mais l'affichage date de la version ${PANEL_VERSION} : rechargez la page (ou fermez puis rouvrez l'app).`
+        : `La mise à jour de Déplacements (${PANEL_VERSION}) n'est pas encore active : redémarrez Home Assistant.`;
+    banner.hidden = false;
+  }
+
   _goto(period, date) {
     const today = todayIn(this._tz);
     this._period = period;
@@ -852,10 +1079,15 @@ class DeplacementsPanel extends HTMLElement {
     this._setOverlay("Chargement…");
     const request = { entity_id: this._entity, period: this._period, date: this._date };
     const wantHeat = this._heatMode && this._period !== "day";
+    // Le style « Traces » demande des traces plus fines ; un serveur plus ancien
+    // ne connaît pas ce paramètre : on retombe alors sur les traces de la vue.
+    const wantLines = wantHeat && this._heatStyle === "lines";
+    const heatCall = (lines) =>
+      this._hass.callWS({ type: "deplacements/heat", ...request, ...(lines ? { lines: true } : {}) });
     try {
       const [data, heat] = await Promise.all([
         this._hass.callWS({ type: "deplacements/view", ...request }),
-        wantHeat ? this._hass.callWS({ type: "deplacements/heat", ...request }) : null,
+        wantHeat ? heatCall(wantLines).catch((err) => (wantLines ? heatCall(false) : Promise.reject(err))) : null,
       ]);
       if (id !== this._request) return;
       this._data = data;
@@ -945,6 +1177,40 @@ class DeplacementsPanel extends HTMLElement {
     this._load();
   }
 
+  // Changement de style : on garde le cadrage de la carte
+  _setHeatStyle(id) {
+    this._heatStyle = heatStyle(id).id;
+    storage.set("heatStyle", this._heatStyle);
+    if (!this._heatData || !this._data) return;
+    if (this._heatStyle === "lines" && !this._heatData.lines) {
+      this._keepView = true;
+      this._load();
+      return;
+    }
+    this._showHeat(this._heatData, this._data);
+  }
+
+  // Calque de chaleur du style choisi (+ légende). Renvoie le calque ajouté.
+  _showHeat(heat, data) {
+    if (this._heatLayer) this._layer.removeLayer(this._heatLayer);
+    this._heatLayer = null;
+    const style = this._heatStyle;
+    let layer = null;
+    if (style === "lines") {
+      const days =
+        heat.lines || (data.tracks || []).map((track) => track.lines || (track.coords ? [track.coords] : []));
+      layer = new HeatLinesLayer(days, (max) => this._heatLegend.update({ max }));
+    } else if (heat.cells.length) {
+      const Layer = style === "hex" ? HeatHexLayer : HeatBlurLayer;
+      layer = new Layer(heat.cells, heat.max, heat.cell_m);
+    }
+    this._heatLegend.update({ style, days: heat.days, max: style === "lines" ? 0 : heat.max });
+    this._heatLegend.addTo(this._map);
+    if (!layer || !layer.getBounds().isValid()) return null;
+    this._heatLayer = layer.addTo(this._layer);
+    return layer;
+  }
+
   _render() {
     const data = this._data;
     this._layer.clearLayers();
@@ -977,8 +1243,10 @@ class DeplacementsPanel extends HTMLElement {
   }
 
   _fit(bounds) {
+    const keepView = this._keepView;
+    this._keepView = false;
     if (bounds.isValid()) {
-      this._map.fitBounds(bounds, { padding: [32, 32], maxZoom: 16, animate: false });
+      if (!keepView) this._map.fitBounds(bounds, { padding: [32, 32], maxZoom: 16, animate: false });
       this._setOverlay("");
     } else {
       this._setOverlay("Aucune position pour cette période");
@@ -1096,18 +1364,16 @@ class DeplacementsPanel extends HTMLElement {
     const bounds = L.latLngBounds([]);
     const yearly = data.period === "year";
     const heat = this._heatData;
+    this._heatLayer = null;
     if (heat) {
-      if (heat.cells.length) {
-        const layer = new HeatLayer(heat.cells, heat.max, heat.cell_m).addTo(this._layer);
-        bounds.extend(layer.getBounds());
-        this._heatLegend.addTo(this._map);
-        this._heatLegend.update(heat.max, heat.days);
-      }
+      const layer = this._showHeat(heat, data);
+      if (layer) bounds.extend(layer.getBounds());
     }
     for (const track of heat ? [] : data.tracks || []) {
       const color = colorFor(track.date);
-      const lines = track.lines.filter((l) => l.length > 1);
-      this._gapLinks(track.lines, { color, weight: 1.5, opacity: 0.6 });
+      const allLines = track.lines || (track.coords ? [track.coords] : []);
+      const lines = allLines.filter((l) => l.length > 1);
+      this._gapLinks(allLines, { color, weight: 1.5, opacity: 0.6 });
       if (!lines.length) continue;
       const line = L.polyline(lines, {
         color,
@@ -1406,6 +1672,6 @@ class DeplacementsPanel extends HTMLElement {
   }
 }
 
-if (!customElements.get("deplacements-panel")) {
-  customElements.define("deplacements-panel", DeplacementsPanel);
+if (!customElements.get(PANEL_TAG)) {
+  customElements.define(PANEL_TAG, DeplacementsPanel);
 }

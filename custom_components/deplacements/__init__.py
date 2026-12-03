@@ -207,10 +207,12 @@ async def _async_register_panel(hass: HomeAssistant) -> None:
         )
         hass.data[DATA_STATIC_REGISTERED] = True
     version = await hass.async_add_executor_job(_panel_hash)
+    # Un nom d'élément par version du panneau : après une mise à jour, Home
+    # Assistant charge le nouveau code au lieu de réutiliser l'ancien en mémoire.
     await panel_custom.async_register_panel(
         hass,
         frontend_url_path=PANEL_URL_PATH,
-        webcomponent_name=PANEL_ELEMENT,
+        webcomponent_name=f"{PANEL_ELEMENT}-{version}",
         sidebar_title=PANEL_TITLE,
         sidebar_icon=PANEL_ICON,
         module_url=f"{STATIC_URL}/deplacements-panel.js?v={version}",
@@ -279,6 +281,7 @@ async def ws_view(
         vol.Required("entity_id"): str,
         vol.Required("period"): vol.In(PERIODS),
         vol.Required("date"): str,
+        vol.Optional("lines", default=False): bool,
     }
 )
 @websocket_api.async_response
@@ -302,7 +305,7 @@ async def ws_heat(
     except ValueError:
         connection.send_error(msg["id"], "invalid_format", "Date invalide")
         return
-    result = await manager.async_heat(entity_id, msg["period"], day)
+    result = await manager.async_heat(entity_id, msg["period"], day, msg["lines"])
     result["entity_id"] = entity_id
     connection.send_result(msg["id"], result)
 

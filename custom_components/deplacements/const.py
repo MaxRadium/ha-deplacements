@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "deplacements"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 # Options
 CONF_ENTITIES = "entities"
